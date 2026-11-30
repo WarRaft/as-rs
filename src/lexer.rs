@@ -18,6 +18,7 @@ pub const SPEC: LexSpec = LexSpec {
         trailing_dot: false,
         leading_zero_octal: false,
         dollar_hex: false,
+        wrapping_ints: false,
     },
     puncts: &[
         Punct::Plus,
