@@ -25,3 +25,17 @@ pub use semantic::{encoded_semantic_tokens, semantic_tokens, semantic_tokens_and
 pub fn parse(src: &str) -> Result<Script, ParseError> {
     Parser::parse_str(src)
 }
+
+/// [`parse`] knowing the types beyond the script (the host's, the
+/// module's other files'), as AngelScript's parser does: in a function's
+/// body `T x` is a declaration only when `T` is a type.
+pub fn parse_with_types(src: &str, types: &std::collections::HashSet<String>) -> Result<Script, ParseError> {
+    Parser::parse_with_types(src, types)
+}
+
+/// The types `src` declares (classes, mixins, interfaces, enums,
+/// funcdefs, typedefs: their names, namespaces aside), for the other
+/// files of its module.
+pub fn declared_types(src: &str) -> Vec<String> {
+    parser::declared_types(&parser_rs::tokenize_lossy(src, &lexer::SPEC).tokens)
+}

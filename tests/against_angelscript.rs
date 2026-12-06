@@ -27,6 +27,12 @@ fn corpus() -> Vec<(String, String)> {
     out
 }
 
+/// The types the engine of `as_cpp::syntax::check` has (AngelScript's
+/// add-ons): what as-rs is told of, the script's own it finds.
+fn host() -> std::collections::HashSet<String> {
+    ["string", "array", "dictionary", "dictionaryValue"].into_iter().map(String::from).collect()
+}
+
 /// The builder's directives (`#include` ...) as the builder leaves them for
 /// the compiler: spaces.
 fn without_directives(s: &str) -> String {
@@ -40,7 +46,7 @@ fn without_directives(s: &str) -> String {
 fn both(script: &str) -> (Option<u32>, Option<usize>, Vec<as_cpp::Message>) {
     let messages = as_cpp::syntax::check(&without_directives(script));
     let theirs = as_cpp::syntax::syntax_errors(&messages).first().map(|m| m.row);
-    let ours = as_rs::parse(script).err().map(|e| e.line);
+    let ours = as_rs::parse_with_types(script, &host()).err().map(|e| e.line);
     (theirs, ours, messages)
 }
 
@@ -49,9 +55,11 @@ fn the_corpus_reads_as_angelscript_reads_it() {
     let mut wrong = Vec::new();
     for (name, text) in corpus() {
         let (theirs, ours, messages) = both(&text);
-        if theirs.is_some() != ours.is_some() {
+        // (Its declarations not compiled alone, the host's types missing:
+        // AngelScript didn't read its bodies.)
+        if theirs.is_some() != ours.is_some() && !(ours.is_some() && !as_cpp::syntax::bodies_read(&messages)) {
             let said: Vec<String> = as_cpp::syntax::syntax_errors(&messages).iter().map(|m| format!("{}:{}: {}", m.row, m.col, m.text)).collect();
-            wrong.push(format!("{name}: AngelScript {theirs:?} {said:?}, as-rs {:?}", as_rs::parse(&text).err()));
+            wrong.push(format!("{name}: AngelScript {theirs:?} {said:?}, as-rs {:?}", as_rs::parse_with_types(&text, &host()).err()));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
@@ -61,29 +69,18 @@ fn the_corpus_reads_as_angelscript_reads_it() {
 /// AngelScript's parser takes and as-rs doesn't, or the other way round.
 #[test]
 fn a_token_taken_out_reads_as_angelscript_reads_it() {
-    mutants("taken out", |line, from, to| Some(line[..from].iter().chain(&line[to..]).collect()));
+    // (a space in its place: `array<int>` less `<` is `array int`, not
+    // the name `arrayint`)
+    mutants("taken out", |line, from, to| Some(line[..from].iter().chain(&[' ']).chain(&line[to..]).collect()));
 }
 
-/// Each token doubled in turn (`a a`, `( (`). A name that's no type
-/// doubled (`v v`) is left out: AngelScript's parser knows the types
-/// (`T x` a declaration only when `T` is one, the host's too), as-rs
-/// doesn't know the host's and reads any name as one.
+/// Each token doubled in turn (`a a`, `( (`): `v v` too, as-rs told
+/// the types (a name that's none is no declaration's type).
 #[test]
 fn a_token_doubled_reads_as_angelscript_reads_it() {
     // (a space between: `int int`, not the name `intint`)
-    mutants("doubled", |line, from, to| {
-        let word: String = line[from..to].iter().collect();
-        let name = as_rs::lexer::Lexer::tokenize(&word).is_ok_and(|t| matches!(t[0].kind, parser_rs::TokenKind::Ident(_)));
-        if name && !TYPES.contains(&word.as_str()) {
-            return None;
-        }
-        Some(line[..to].iter().chain(&[' ']).chain(&line[from..]).collect())
-    });
+    mutants("doubled", |line, from, to| Some(line[..to].iter().chain(&[' ']).chain(&line[from..]).collect()));
 }
-
-/// The corpus's types, and AngelScript's add-ons' (as-cpp registers them).
-const TYPES: [&str; 13] =
-    ["string", "array", "dictionary", "Point", "Pred", "Unit", "Base", "Leaf", "Mix", "WithMix", "Ext", "Team", "Callback"];
 
 /// The corpus's own files, each token changed by `change` (the line's
 /// chars, the token's from..to; none: not tried) in turn: read by both.
@@ -118,7 +115,7 @@ fn mutants(what: &str, change: impl Fn(&[char], usize, usize) -> Option<String>)
                     t.col,
                     line[t.col - 1..t.end_col - 1].iter().collect::<String>(),
                     as_cpp::syntax::syntax_errors(&messages).first().map(|m| format!("{}:{}: {}", m.row, m.col, m.text)),
-                    as_rs::parse(&script).err().map(|e| format!("{}:{}: {}", e.line, e.col, e.message)),
+                    as_rs::parse_with_types(&script, &host()).err().map(|e| format!("{}:{}: {}", e.line, e.col, e.message)),
                 ));
             }
         }

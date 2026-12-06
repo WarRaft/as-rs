@@ -218,3 +218,21 @@ fn using_namespace_and_constructor_arguments() {
     assert!(matches!(&s.items[3], Item::Function(_)));
     assert!(matches!(&s.items[4], Item::Function(_)));
 }
+
+/// Knowing the types (AngelScript's parser does): a body's declaration of
+/// one that's none is an error at its name, still a declaration (no
+/// expression read instead); a lambda's parameter that's none is its name;
+/// the script's own types known; at the top, not asked.
+#[test]
+fn types_asked_where_angelscript_asks() {
+    let host: std::collections::HashSet<String> = ["string", "array", "unit"].into_iter().map(String::from).collect();
+    let ok = |s: &str| crate::parse_with_types(s, &host).map(|_| ()).map_err(|e| (e.line, e.col, e.message));
+    assert_eq!(ok("void f() { unit u; array<string> a; Mine m; int i; auto x = 1; }\nclass Mine {}"), Ok(()));
+    assert_eq!(ok("void f() {\n    b b = 3;\n}").unwrap_err(), (2, 5, "identifier 'b' is not a data type".to_string()));
+    assert_eq!(ok("void f() { array<nope> a; }").unwrap_err().2, "identifier 'nope' is not a data type");
+    assert!(ok("funcdef void F(int);\nvoid f() { F@ g = function(v) {}; }").is_ok());
+    assert!(ok("funcdef void F(int);\nvoid f() { F@ g = function(v v) {}; }").is_err());
+    assert!(ok("Nope global;").is_ok());
+    // Not knowing them: any name may be a type.
+    assert!(crate::parse("void f() { b b = 3; }").is_ok());
+}

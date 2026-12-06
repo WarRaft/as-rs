@@ -166,6 +166,16 @@ Supported: everything in the reference above, and:
   (`if (c) int x;`), a trailing `,` in arguments, `const` after a
   method's parameters twice, a statement after a case's `break;`: errors.
 
+- the types, when told them (`parse_with_types`: the host's, the module's
+  other files'; the script's own found, `declared_types`), asked where
+  AngelScript's parser asks: a declaration in a function's body of a
+  type that's none is an error, "identifier 'b' is not a data type"
+  (`b b = 3;`, still read as a declaration: its `IsVarDecl` doesn't ask,
+  so a misspelt type stays one); a lambda's parameter that's none is its
+  name (`function(v v)` an error). At the top they're not asked. Not
+  told (`parse`), any name may be a type. wc3-rs tells a map's: its
+  natives', the add-ons', its files'.
+
 Not yet: metadata/attributes in `[...]`, named arguments (`f(b: 2)`).
 
 What a script means (types, overloads, the host's names) is AngelScript's
@@ -262,11 +272,10 @@ reads the same scripts:
 
 - the parser: each script of `tests/angelscript` (and of the folder in
   `AS_RS_CORPUS`), then each of its tokens taken out and each doubled, in
-  turn (about 2000 scripts): one that AngelScript's parser takes and
-  as-rs doesn't, or the other way round, fails the test. Left out: a
-  name that's no type doubled (`v v`): AngelScript's parser knows the
-  types, the host's too (`T x` a declaration only when `T` is one), as-rs
-  reads any name as one;
+  turn (a space in its place; about 2000 scripts): one that AngelScript's
+  parser takes and as-rs doesn't, or the other way round, fails the test.
+  as-rs is told the engine's types (`parse_with_types`); nothing's left
+  out;
 - the linter: small scripts whose rules both have (missing return,
   `break`/`continue` outside, duplicates, a hidden variable), each said
   at the same line by both. One's alone: as-rs's unused locals, empty

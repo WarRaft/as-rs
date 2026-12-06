@@ -18,8 +18,45 @@ pub use parser_rs::ParseError;
 
 type PResult<T> = Result<T, ParseError>;
 
+/// The primitive types' names (`TypeRef::name` of one).
+const PRIMITIVE_NAMES: [&str; 15] =
+    ["void", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float", "double", "auto"];
+
+/// The types `tokens` declare, wherever (namespaces aside, as
+/// AngelScript's parser knows them): classes, mixins, interfaces, enums,
+/// funcdefs, typedefs.
+pub fn declared_types(tokens: &[Token]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match &t.kind {
+            TokenKind::Keyword(Kw::Class | Kw::Interface | Kw::Enum) => {
+                if let Some(TokenKind::Ident(n)) = tokens.get(i + 1).map(|t| &t.kind) {
+                    out.push(n.clone());
+                }
+            }
+            // funcdef R Name(...);  typedef T Name;
+            TokenKind::Keyword(Kw::Funcdef | Kw::Typedef) => {
+                let end = tokens[i..].iter().position(|t| matches!(t.kind, TokenKind::Punct(Punct::LParen | Punct::Semicolon))).map(|e| i + e);
+                if let Some(TokenKind::Ident(n)) = end.and_then(|e| e.checked_sub(1)).map(|b| &tokens[b].kind) {
+                    out.push(n.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 pub struct Parser {
     ts: TokenStream<TokenKind>,
+    /// The types known, when they are: the host's and the module's other
+    /// files' given, the script's own found ([`declared_types`]). Asked
+    /// where AngelScript's parser asks (`IsDataType`): a declaration in a
+    /// function's body whose type is none is an error ("identifier 'b' is
+    /// not a data type": `b b = 3;`, still a declaration, as its
+    /// `IsVarDecl` reads it), a lambda's parameter that's none is its name
+    /// (`function(v v)`: then `,` or `)` owed); none: any name may be a type.
+    types: Option<std::collections::HashSet<String>>,
     /// `>` still owed from a `>>`/`>>>` that closed fewer template lists
     /// than it spells.
     pending_gt: usize,
@@ -118,9 +155,22 @@ impl Parser {
     pub fn new(tokens: Vec<Token>) -> Self {
         Parser {
             ts: TokenStream::new(tokens),
+            types: None,
             pending_gt: 0,
         }
     }
+
+    /// [`parse_str`](Self::parse_str) knowing `types` (the host's, the
+    /// module's other files'; the script's own are added).
+    pub fn parse_with_types(src: &str, types: &std::collections::HashSet<String>) -> PResult<Script> {
+        let tokens = Lexer::tokenize(src)?;
+        let mut known = types.clone();
+        known.extend(declared_types(&tokens));
+        let mut parser = Parser::new(tokens);
+        parser.types = Some(known);
+        parser.script()
+    }
+
 
     pub fn parse_str(src: &str) -> PResult<Script> {
         Parser::new(Lexer::tokenize(src)?).script()
@@ -279,12 +329,34 @@ impl Parser {
     /// Whether a declaration (`Type name`) starts here, without consuming.
     fn at_decl(&mut self) -> bool {
         let (mark, gt) = (self.ts.mark(), self.pending_gt);
+        // Any name may be the type here: AngelScript's parser doesn't ask
+        // (`IsVarDecl`: a misspelt type stays a declaration, its compiler
+        // says "not a data type").
         let yes = self.type_ref().is_ok()
             && self.pending_gt == 0
             && matches!(self.ts.peek_kind(), TokenKind::Ident(_));
         self.ts.reset(mark);
         self.pending_gt = gt;
         yes
+    }
+
+    /// `t` (read from the mark `from`) a type known, its template's too,
+    /// when types are: else the error AngelScript's parser gives, at the
+    /// name.
+    fn a_type(&mut self, t: &TypeRef, from: usize) -> PResult<()> {
+        let Some(types) = &self.types else { return Ok(()) };
+        if !PRIMITIVE_NAMES.contains(&t.name.as_str()) && !types.contains(&t.name) {
+            let message = format!("identifier '{}' is not a data type", t.name);
+            self.ts.reset(from);
+            while !self.ts.at_eof() {
+                let k = self.ts.advance();
+                if matches!(&k.kind, TokenKind::Ident(w) if *w == t.name) && !self.check(&p(Punct::ColonColon)) {
+                    return Err(ParseError::at(message, k.line, k.col));
+                }
+            }
+            return Err(ParseError::at(message, t.span.start_line, t.span.start_col));
+        }
+        t.template.iter().try_for_each(|a| self.a_type(a, from))
     }
 
     /// `&`, `&in`, `&out`, `&inout`
@@ -880,7 +952,11 @@ impl Parser {
                 Stmt::Try { body, catch, line }
             }
             _ if self.at_decl() => {
+                let from = self.ts.mark();
                 let ty = self.type_ref()?;
+                let after = self.ts.mark();
+                self.a_type(&ty, from)?;
+                self.ts.reset(after);
                 let name = self.name()?;
                 out.extend(self.var_rest(Modifiers::default(), ty, name, line)?.into_iter().map(Stmt::Var));
                 return Ok(());
@@ -1217,8 +1293,11 @@ impl Parser {
         self.expect(p(Punct::LParen))?;
         let mut params = Vec::new();
         while !self.check(&p(Punct::RParen)) {
+            // A name alone, or one that's no type known (`function(v v)`:
+            // `v` the name, then `,` or `)` owed).
             let name_only = matches!(self.ts.peek_kind(), TokenKind::Ident(_))
-                && matches!(self.ts.nth_kind(1), TokenKind::Punct(Punct::Comma | Punct::RParen));
+                && (matches!(self.ts.nth_kind(1), TokenKind::Punct(Punct::Comma | Punct::RParen))
+                    || self.types.as_ref().is_some_and(|t| matches!(self.ts.peek_kind(), TokenKind::Ident(w) if !t.contains(w) && w != "auto")));
             let param = if name_only {
                 let name = self.name()?;
                 Param {
