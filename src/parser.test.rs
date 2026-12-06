@@ -54,6 +54,7 @@ fn parses_top_level_declarations() {
         .iter()
         .map(|i| match i {
             Item::Namespace { .. } => "namespace",
+            Item::Using { .. } => "using",
             Item::Class(_) => "class",
             Item::Interface(_) => "interface",
             Item::Enum(_) => "enum",
@@ -205,4 +206,15 @@ fn unary_not() {
     assert!(matches!(&expr("!a == b").kind, ExprKind::Binary(l, BinOp::Eq, _) if matches!(l.kind, ExprKind::Unary(UnOp::Not, _))));
     assert!(matches!(&expr("!f(!a)").kind, ExprKind::Unary(UnOp::Not, inner) if matches!(inner.kind, ExprKind::Call(..))));
     assert!(matches!(expr("a !is null").kind, ExprKind::Binary(_, BinOp::NotIs, _)));
+}
+
+/// `using namespace`, and a variable's constructor's arguments told from
+/// a function's parameters by what follows the `)` (as the compiler does).
+#[test]
+fn using_namespace_and_constructor_arguments() {
+    let s = crate::parse("using namespace Jass;\narray<bool> a(N + 1);\nclass C { array<int> b(50); }\nint f(int x) { return x; }\nexternal shared void g();\n").unwrap();
+    assert!(matches!(&s.items[0], Item::Using { names, .. } if names[0].name == "Jass"));
+    assert!(matches!(&s.items[1], Item::Var(v) if matches!(v.init, Some(VarInit::Args(_)))));
+    assert!(matches!(&s.items[3], Item::Function(_)));
+    assert!(matches!(&s.items[4], Item::Function(_)));
 }

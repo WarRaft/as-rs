@@ -72,3 +72,13 @@ fn checks_lambdas_and_accessors_as_functions() {
     // `value` is the implicit parameter of `set`
     assert!(lint_src("class C { int v { set { g(value); } } }").is_empty());
 }
+
+/// An unused variable said at its name; `#include` (the builder's) is
+/// read past.
+#[test]
+fn unused_said_at_its_name_and_directives_read_past() {
+    let d = crate::lint(&crate::parse("#include \"a.as\"\nvoid f() {\n    int y = 1;\n}\n").unwrap());
+    assert_eq!(d.len(), 1, "{d:?}");
+    let span = d[0].span.expect("a span");
+    assert_eq!((span.start_line, span.start_col, span.end_col), (3, 9, 10));
+}

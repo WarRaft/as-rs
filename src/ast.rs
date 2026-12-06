@@ -229,6 +229,11 @@ pub enum Item {
         items: Vec<Item>,
         line: usize,
     },
+    /// `using namespace A::B;`: the namespace's names without it.
+    Using {
+        names: Vec<Name>,
+        line: usize,
+    },
     Class(ClassDecl),
     Interface(InterfaceDecl),
     Enum(EnumDecl),
@@ -253,7 +258,7 @@ pub enum Item {
 impl Item {
     pub fn line(&self) -> usize {
         match self {
-            Item::Namespace { line, .. } | Item::Typedef { line, .. } | Item::Import { line, .. } => *line,
+            Item::Namespace { line, .. } | Item::Using { line, .. } | Item::Typedef { line, .. } | Item::Import { line, .. } => *line,
             Item::Class(c) => c.line,
             Item::Interface(i) => i.line,
             Item::Enum(e) => e.line,

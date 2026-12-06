@@ -101,6 +101,8 @@ fn assign_op(k: &TokenKind) -> Option<AssignOp> {
 #[derive(Clone, Copy)]
 enum Ctx<'a> {
     Global,
+    /// An interface's body: a method is declared without one (`void f();`).
+    Interface,
     /// A class body, with the class name (to spot constructors).
     Class(&'a str),
 }
@@ -359,6 +361,17 @@ impl Parser {
             self.expect(p(Punct::RBrace))?;
             return Ok(vec![Item::Namespace { name, items, line }]);
         }
+        // `using namespace A::B;`
+        if self.is_word("using") && self.ts.nth_kind(1) == &kw(Kw::Namespace) {
+            self.ts.advance();
+            self.ts.advance();
+            let mut names = vec![self.name()?];
+            while self.eat(&p(Punct::ColonColon)) {
+                names.push(self.name()?);
+            }
+            self.expect(p(Punct::Semicolon))?;
+            return Ok(vec![Item::Using { names, line }]);
+        }
         let modifiers = self.modifiers();
         Ok(vec![match self.ts.peek_kind().clone() {
             TokenKind::Keyword(Kw::Class | Kw::Mixin) => Item::Class(self.class(modifiers, line)?),
@@ -484,7 +497,7 @@ impl Parser {
                     return Err(self.unexpected("'}'"));
                 }
                 let mline = self.line();
-                match self.decl(Modifiers::default(), Ctx::Global, mline)? {
+                match self.decl(Modifiers::default(), Ctx::Interface, mline)? {
                     Decl::Function(f) => methods.push(f),
                     _ => return Err(ParseError::at("interfaces may only declare methods", mline, 1)),
                 }
@@ -639,7 +652,7 @@ impl Parser {
         let ret_ref = self.by_ref().is_some();
         let name = self.name()?;
 
-        if self.check(&p(Punct::LParen)) {
+        if self.check(&p(Punct::LParen)) && self.parens_then_function(modifiers.external || matches!(ctx, Ctx::Interface)) {
             let params = self.params()?;
             let mut modifiers = modifiers;
             self.func_tail_modifiers(&mut modifiers);
@@ -659,6 +672,37 @@ impl Parser {
             return Ok(Decl::Property(self.property(modifiers, ty, name, line)?));
         }
         Ok(Decl::Vars(self.var_rest(modifiers, ty, name, line)?))
+    }
+
+    /// At `(` after a declaration's name: whether it's a function's
+    /// parameters, not a variable's constructor's arguments (`array<int>
+    /// a(n + 1);`): after the `)` that closes it, a body (`{`), `const` or
+    /// a function's word (`override` ...), or `;` of an `external`
+    /// function or an interface's method (AngelScript's compiler tells
+    /// them so).
+    fn parens_then_function(&self, external: bool) -> bool {
+        let mut depth = 0usize;
+        let mut i = 0;
+        loop {
+            match self.ts.nth_kind(i) {
+                TokenKind::Punct(Punct::LParen) => depth += 1,
+                TokenKind::Punct(Punct::RParen) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Eof => return true,
+                _ => {}
+            }
+            i += 1;
+        }
+        match self.ts.nth_kind(i + 1) {
+            TokenKind::Punct(Punct::LBrace) | TokenKind::Keyword(Kw::Const) => true,
+            TokenKind::Ident(w) => matches!(w.as_str(), "override" | "final" | "explicit" | "property" | "delete"),
+            TokenKind::Punct(Punct::Semicolon) => external,
+            _ => false,
+        }
     }
 
     /// `{ get const { ... } set { ... } }`

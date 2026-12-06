@@ -10,6 +10,7 @@ pub const SPEC: LexSpec = LexSpec {
     block_comment: Some(("/*", "*/")),
     single_quote_strings: true,
     heredocs: true,
+    hash_directives: true,
     numbers: NumberSpec {
         exponent: true,
         leading_dot: true,

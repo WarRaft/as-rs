@@ -132,6 +132,7 @@ fn item_node(item: &Item) -> Node {
             items.iter().map(item_node).collect(),
         )
         .tag("decl", line_span(*line)),
+        Item::Using { names, line } => Node::leaf(format!("Using namespace {} (line {line})", names.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join("::"))).tag("decl", line_span(*line)),
         Item::Class(c) => {
             let mut label = format!("{}Class {}", mods(&c.modifiers), c.name.name);
             if c.mixin {

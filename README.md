@@ -147,13 +147,22 @@ Further rules:
 
 ## Parser status
 
-Supported: everything in the reference above. Not yet:
+Supported: everything in the reference above, and:
 
-- metadata/attributes in `[...]` and preprocessor-style host directives
-  (`#include`);
-- named arguments (`f(b: 2)`) and `using namespace`;
-- `opCall`-style ambiguities are read the C++ way: `T name(args)` is a
-  declaration.
+- `using namespace A::B;`;
+- the host's preprocessor's directives (`CScriptBuilder`'s `#include`,
+  `#if` ...): a `#` to the end of its line, read as a comment (parser-rs's
+  `hash_directives`; what they do is the builder's);
+- `T name(args)` a variable's constructor's arguments, a function's
+  parameters only when a body (`{`), `const` or a function's word
+  (`override` ...) follows the `)`, or `;` in an interface or after
+  `external` (AngelScript's compiler tells them so: `array<int> a(n + 1);`).
+
+Not yet: metadata/attributes in `[...]`, named arguments (`f(b: 2)`).
+
+What a script means (types, overloads, the host's names) is AngelScript's
+own compiler's to say: [`as-cpp`](../as-cpp) builds it, and wc3-rs checks a
+map's `war3map.as` with it.
 
 The declaration-or-expression question (`Foo f;` vs. `a < b;`) is
 decided by trying to read a type followed by a name and rewinding if that
@@ -173,7 +182,8 @@ Lint rules:
   - a non-`void` function or `get` accessor that doesn't return on every
     path (an endless loop counts as not returning).
 - **Warnings:**
-  - unused locals (parameters and `_`-prefixed names excluded);
+  - unused locals (parameters and `_`-prefixed names excluded), at the
+    name;
   - a local hiding an outer local or parameter;
   - an endless `while (true)` / `for (;;)` with no `break` or `return`;
   - empty `if` bodies.

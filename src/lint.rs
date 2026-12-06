@@ -19,6 +19,8 @@ pub fn lint(script: &Script) -> Vec<Diagnostic> {
 struct Local {
     name: String,
     line: usize,
+    /// Its name's place (a parameter's: none).
+    span: Option<parser_rs::Span>,
     used: bool,
     /// Parameters are never reported as unused.
     param: bool,
@@ -69,7 +71,7 @@ impl Linter {
             match item {
                 Item::Namespace { items, .. } => self.items(items),
                 Item::Class(c) => self.class(c),
-                Item::Interface(_) | Item::Funcdef(_) | Item::Typedef { .. } | Item::Import { .. } => {}
+                Item::Interface(_) | Item::Funcdef(_) | Item::Typedef { .. } | Item::Import { .. } | Item::Using { .. } => {}
                 Item::Enum(e) => {
                     duplicates(
                         "enum value",
@@ -163,6 +165,7 @@ impl Linter {
             self.locals.push(Local {
                 name: name.clone(),
                 line: *line,
+                span: None,
                 used: false,
                 param: true,
             });
@@ -182,13 +185,16 @@ impl Linter {
         let start = self.blocks.pop().unwrap_or(0);
         for l in self.locals.drain(start..) {
             if !l.used && !l.param && !l.name.starts_with('_') {
-                self.diags
-                    .push(Diagnostic::warning(rule::UNUSED_LOCAL, format!("unused variable '{}'", l.name), l.line));
+                let d = Diagnostic::warning(rule::UNUSED_LOCAL, format!("unused variable '{}'", l.name), l.line);
+                self.diags.push(match l.span {
+                    Some(span) => d.at(span),
+                    None => d,
+                });
             }
         }
     }
 
-    fn declare(&mut self, name: &str, line: usize) {
+    fn declare(&mut self, name: &str, line: usize, span: parser_rs::Span) {
         let block_start = self.blocks.last().copied().unwrap_or(0);
         if let Some(i) = self.locals.iter().rposition(|l| l.name == name) {
             if i >= block_start {
@@ -206,6 +212,7 @@ impl Linter {
         self.locals.push(Local {
             name: name.to_string(),
             line,
+            span: Some(span),
             used: false,
             param: false,
         });
@@ -233,7 +240,7 @@ impl Linter {
         match s {
             Stmt::Var(v) => {
                 self.exprs(v.exprs().into_iter());
-                self.declare(&v.name.name, v.line);
+                self.declare(&v.name.name, v.line, v.name.span);
             }
             Stmt::Expr { expr, .. } => self.expr(expr),
             Stmt::Block { body, .. } => self.scoped(body),

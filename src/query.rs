@@ -73,7 +73,7 @@ fn in_item(item: &Item, q: Q) -> Option<AstRef<'_>> {
         Item::Function(f) => in_function(f, q),
         Item::Var(v) => v.exprs().into_iter().find_map(|e| in_expr(e, q)),
         Item::Property(p) => in_property(p, q),
-        Item::Funcdef(_) | Item::Typedef { .. } | Item::Import { .. } => None,
+        Item::Funcdef(_) | Item::Typedef { .. } | Item::Import { .. } | Item::Using { .. } => None,
     };
     child.or_else(|| q.hit(AstRef::Item(item)))
 }
