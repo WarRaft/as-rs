@@ -1,285 +1,109 @@
 # as-rs
 
-A parser, linter and semantic highlighter for **AngelScript**, a
-statically typed scripting language with C++-like syntax, designed for
-embedding in applications. It's built like the other language crates, on
-the shared [`parser-rs`](../parser-rs).
+Parser, linter, highlighter and formatter for AngelScript, as UjAPI embeds
+it in Warcraft III. Built like the other language crates on
+[parser-rs](../parser-rs) (its "Principles"). What a script means (types,
+overloads, the host's names) is AngelScript's own compiler's to say:
+[as-cpp](../as-cpp) builds it, and wc3-rs checks a map's `war3map.as` with
+both (an as-cpp error on a line where as-rs has one is hidden; one alone
+is a case as-rs misses).
 
-- [The AngelScript language](#the-angelscript-language): a syntax reference to build on
-- [Parser status](#parser-status): what `as-rs` handles today
-- [CLI](#cli) · [Tests](#tests)
+## At a glance
 
-How the parser is built, and the rules every parser here follows, is in
-the [`parser-rs` README](../parser-rs/README.md#principles).
+- **Code:** `src/lexer.rs`, `parser.rs` (`parse`, `parse_with_types`,
+  `declared_types`), `ast.rs`, `lint.rs`, `semantic.rs` (highlighting and
+  `symbols` in one pass), `format.rs`, `query.rs`, `html.rs`,
+  `printer.rs`, `main.rs`.
+- **Build / test:** `cargo test`; `UPDATE_SNAPSHOTS=1 cargo test --test
+  html_snapshot`; `AS_RS_CORPUS=../maps/SSD/root cargo test --test
+  against_angelscript` (more scripts).
+- **CLI:** `cargo run -- file.as` (lint); `--ast`, `--dot`, `--html`.
+  What AngelScript says: `cargo run --example check -- file.as` in as-cpp.
+- **Lint config:** [wc3-rs README](../wc3-rs/README.md#lint).
+- **Language:** the AngelScript manual (`../AngelScript-doc`, sources in
+  `../angelscript-master`). Host types (`string`, `array<T>`,
+  `dictionary`, `print` …) are the host's; the language only has
+  primitives.
 
-> This reference describes the language as `as-rs` models it. Check edge
-> cases, especially the operator precedence table, against the official
-> AngelScript manual. The host application decides which types and
-> functions exist (`string`, `array<T>`, `dictionary`, `print`, ...); the
-> language itself only has the primitives.
+## Rules
 
----
+- **Held against AngelScript itself** (`tests/against_angelscript.rs`, the
+  original compiler via as-cpp as a dev-dependency):
+  - parser: each script of `tests/angelscript` (and `AS_RS_CORPUS`), then
+    each token taken out (a space in its place) and each doubled (~2000
+    scripts); any script one accepts and the other doesn't fails. as-rs is
+    told the engine's types; nothing exempted.
+  - linter: small scripts of shared rules (missing return,
+    `break`/`continue` outside, duplicates, a hidden variable), each said
+    at the same line by both. Only as-rs: unused locals, empty branches,
+    endless loops. Only AngelScript: "Unreachable code".
+- **Types where AngelScript's parser asks for them** (`parse_with_types`:
+  the host's, the module's other files', the script's own via
+  `declared_types`; wc3-rs passes natives', add-ons', the map's files'):
+  in a function body a declaration of a non-type is an error "identifier
+  'b' is not a data type" and still a declaration (`IsVarDecl` doesn't
+  ask, so a misspelt type stays one); a lambda parameter that isn't a type
+  is its name (`function(v v)` an error). Not asked at the top level. With
+  `parse` (no types) any name may be a type.
+- **Declaration or expression** (`Foo f;` vs `a < b;`): try type + name,
+  rewind on failure. `T name(args)` is a function only when `{`, `const`
+  or a function word (`override` …) follows `)`, or `;` in an interface or
+  after `external`; otherwise a variable with constructor arguments
+  (`array<int> a(n + 1);`). `>>`/`>>>` close nested template lists.
+- **Preprocessor directives** (`#include`, `#if` … of `CScriptBuilder`):
+  `#` to line end read as a comment (parser-rs `hash_directives`); what
+  they do is the builder's.
+- **AngelScript's stricter places are errors:** a declaration alone as a
+  body (`if (c) int x;`), a trailing `,` in arguments, `const` twice after
+  a method's parameters, a statement after a case's `break;`.
+- **Precedence is AngelScript's:** bitwise binds tighter than comparisons
+  (`a == b & c` is `a == (b & c)`); `xor`/`^^` at equality level; `**`
+  right-associative.
+- **Formatting only moves lines** (`format::format(src, unit, lines)`,
+  `parser_rs::format::braces`): `case`/`default` at their `switch`'s level
+  (as the manual), a `{` right after one too, the label's code one deeper;
+  heredoc lines stay.
+- Highlighting runs on the tolerant token stream; symbols come from the
+  same classifier.
 
-## The AngelScript language
+## Status
 
-### Lexical structure
+Beyond the language: `using namespace A::B;`; init lists anywhere an
+expression is (`x = {1, 2};`, `f({1})`, `{1,,3}`, `array<int> = {1, 2}`);
+a lambda parameter that's a type alone (`function(int) {}`); UjAPI
+rawcodes are as-cpp's concern.
 
-| element     | syntax                                                                                     |
-|-------------|--------------------------------------------------------------------------------------------|
-| comments    | `// line`, `/* block */`                                                                   |
-| statements  | end with `;`; blocks in `{ }`                                                              |
-| names       | letters, digits, `_`; case-sensitive                                                       |
-| integers    | `42`, `0xFF`, `0b1010`, `0o17`, `0d42` (`_` separators allowed in prefixed forms)          |
-| reals       | `1.5` (double), `1.5f` (float), `.5`, `1e10`                                               |
-| strings     | `"..."` and `'...'` with escapes; heredoc `"""..."""` (multi-line, no escapes); adjacent literals are concatenated |
-| constants   | `true`, `false`, `null`                                                                    |
+Not yet: metadata/attributes `[...]`, named arguments (`f(b: 2)`).
 
-**Reserved keywords:** `and auto bool break case cast catch class const
-continue default do double else enum false float for funcdef if import in
-inout int int8 int16 int32 int64 interface is mixin namespace not null or
-out private protected return switch true try typedef uint uint8 uint16
-uint32 uint64 void while xor`.
+## Reference: lint
 
-**Contextual keywords** are ordinary names except where used as keywords:
-`abstract explicit external final from function get override property
-set shared super this`.
+- **Errors:** duplicate globals (functions may overload), class members,
+  enum values; a local redeclared in the same scope; `break` outside loop
+  or switch, `continue` outside a loop; functions of one name with the same
+  parameter types (names and defaults aside; a method's `const` counts); a
+  non-`void` function or `get` not returning on every path (a loop never
+  counts as returning, endless or not: AngelScript's rule); a local at a
+  function's top named as a parameter (parameters share the body's scope).
+- **Warnings:** unused locals (not parameters or `_`-prefixed), at the
+  name; an inner local hiding an outer one or a parameter; endless
+  `while (true)`/`for (;;)` with no `break`/`return`; empty `if` bodies.
+- Lambdas and accessors are checked as functions; `set` has its implicit
+  `value`.
 
-### Types
+## Reference: highlighting and symbols
 
-- **Primitives:** `void`, `bool`, `int8`…`int64` (`int` = `int32`),
-  `uint8`…`uint64` (`uint` = `uint32`), `float`, `double`, and `auto` for
-  inferred locals.
-- **Objects:** script classes and host-registered types, possibly
-  namespaced (`Game::Unit`) and templated (`array<int>`,
-  `dictionary`).
-- **Handles** `T@`: a reference-counted pointer that can be `null`.
-  `@h = @obj` rebinds the handle, while `h = obj` assigns the *value*.
-  `is` / `!is` compare identity. `const T@` is a handle to a read-only
-  object; `T@ const` is a handle that can't be rebound.
-- **References** on parameters: `&in` (input copy), `&out` (output), and
-  `&inout` or plain `&` (true reference, for reference types).
-- **Arrays:** `int[]`, the same as `array<int>` (an add-on).
-- **`?`** is the "any type" in host-registered function signatures.
-- **Conversions:** implicit between numeric primitives (with possible
-  precision warnings). Explicit forms are `int(x)` / `float(x)` for
-  values and `cast<T>(h)` for handles.
-
-### Declarations
-
-```angelscript
-namespace Game {                                  // namespaces nest; refer with Game::Name
-    enum Team { Red, Blue = 2, Neutral }          // enum values: Team::Red or just Red
-    funcdef void Callback(int value);             // function-signature type, used as Callback@
-    typedef float real;                           // primitive aliases only
-    const int MAX = 12;                           // globals; `const` needs an initializer
-    interface IDamageable { void takeDamage(float); }
-
-    shared class Unit : IDamageable {             // one base class + any interfaces
-        private float hp;                         // members are public unless private/protected
-        Unit(float hp) { this.hp = hp; }          // constructor
-        ~Unit() {}                                // destructor
-        float health {                            // virtual property
-            get const { return hp; }
-            set { hp = value; }                   // implicit parameter `value`
-        }
-        void takeDamage(float amount) override { hp -= amount; }
-        bool opEquals(const Unit@ other) const {  // operator overloading by opXxx methods
-            return other !is null && other.hp == hp;
-        }
-    }
-}
-import void ext(int) from "other_module";         // function from another module
-```
-
-Further rules:
-
-- `shared` entities are shared between modules.
-- `external shared class Foo;` declares one that another module defines.
-- `abstract` and `final` classes and `final` / `override` methods work as
-  in C++/Java/C#. A `mixin class` is pasted into the classes that list it
-  as a base.
-- Functions can be overloaded, and parameters can have defaults:
-  `void f(int a, int b = 2)`.
-- `const` after a method's parameter list makes it a read-only method.
-
-### Statements
-
-| statement   | syntax                                                                               |
-|-------------|--------------------------------------------------------------------------------------|
-| variables   | `int a = 1, b;`, `Foo f(1, 2);` (constructor arguments), `auto x = 1.5f;`           |
-| expression  | `f(); x += 1;`                                                                       |
-| if          | `if (c) ... else ...`                                                                |
-| loops       | `while (c) ...`, `do ... while (c);`, `for (init; cond; inc, inc) ...`              |
-| switch      | `switch (v) { case 1: case 2: ...; break; default: ... }` (integer/enum values)      |
-| jumps       | `break;` (loops and switch), `continue;` (loops), `return [v];`                      |
-| exceptions  | `try { ... } catch { ... }`                                                          |
-
-### Expressions
-
-| precedence (low → high) | operators                                                  |
-|-------------------------|------------------------------------------------------------|
-| 1                       | assignment `= += -= *= /= %= **= &= \|= ^= <<= >>= >>>=` (right) |
-| 2                       | ternary `?:` (right)                                       |
-| 3                       | `\|\|` `or`                                                |
-| 4                       | `&&` `and`                                                 |
-| 5                       | `==` `!=` `is` `!is` `^^` `xor`                            |
-| 6                       | `<` `>` `<=` `>=`                                          |
-| 7                       | `\|`                                                       |
-| 8                       | `^`                                                        |
-| 9                       | `&`                                                        |
-| 10                      | `<<` `>>` `>>>`                                            |
-| 11                      | `+` `-`                                                    |
-| 12                      | `*` `/` `%`                                                |
-| 13                      | `**` (right)                                               |
-| 14                      | unary `-` `+` `!` `not` `~` `++` `--` `@`                  |
-| 15                      | postfix `.m` `[i]` `(args)` `++` `--`                      |
-
-- **Bitwise operators bind tighter than comparisons**, unlike C, so
-  `a == b & c` is `a == (b & c)`. `xor` / `^^` is logical xor, at the
-  equality level.
-- **Operands:** literals, possibly namespaced names (`Game::MAX`), `this`,
-  `super(...)`, `cast<T>(e)`, constructions `Type(args)` /
-  `array<int>(3)`, init lists `{1, {2, 3}}` (in initializers), and
-  lambdas `function(a, b) { ... }` (parameter types optional, when a
-  funcdef is expected).
-
----
-
-## Parser status
-
-Supported: everything in the reference above, and:
-
-- `using namespace A::B;`;
-- the host's preprocessor's directives (`CScriptBuilder`'s `#include`,
-  `#if` ...): a `#` to the end of its line, read as a comment (parser-rs's
-  `hash_directives`; what they do is the builder's);
-- `T name(args)` a variable's constructor's arguments, a function's
-  parameters only when a body (`{`), `const` or a function's word
-  (`override` ...) follows the `)`, or `;` in an interface or after
-  `external` (AngelScript's compiler tells them so: `array<int> a(n + 1);`).
-
-- an init list anywhere an expression is (`x = {1, 2};`, `f({1})`), an
-  element left out (`{1,,3}`), and a type's temporary made of one
-  (`array<int> = {1, 2}`);
-- a lambda's parameter a type alone (`function(int) {}`);
-- AngelScript's stricter places: a declaration alone as a body
-  (`if (c) int x;`), a trailing `,` in arguments, `const` after a
-  method's parameters twice, a statement after a case's `break;`: errors.
-
-- the types, when told them (`parse_with_types`: the host's, the module's
-  other files'; the script's own found, `declared_types`), asked where
-  AngelScript's parser asks: a declaration in a function's body of a
-  type that's none is an error, "identifier 'b' is not a data type"
-  (`b b = 3;`, still read as a declaration: its `IsVarDecl` doesn't ask,
-  so a misspelt type stays one); a lambda's parameter that's none is its
-  name (`function(v v)` an error). At the top they're not asked. Not
-  told (`parse`), any name may be a type. wc3-rs tells a map's: its
-  natives', the add-ons', its files'.
-
-Not yet: metadata/attributes in `[...]`, named arguments (`f(b: 2)`).
-
-What a script means (types, overloads, the host's names) is AngelScript's
-own compiler's to say: [`as-cpp`](../as-cpp) builds it, and wc3-rs checks a
-map's `war3map.as` with it.
-
-The declaration-or-expression question (`Foo f;` vs. `a < b;`) is
-decided by trying to read a type followed by a name and rewinding if that
-fails. `>>`/`>>>` close nested template lists (`array<array<int>>`).
-
-Every lint diagnostic names its rule. The rule ids, which rules are on
-by default (`infinite-loop` isn't) and how a project switches them
-(`[lint]` in `wc3.bni`) are in the [`wc3-rs` README](../wc3-rs/README.md#lint).
-
-Lint rules:
-
-- **Errors:**
-  - duplicate global declarations (functions may be overloaded), class
-    members and enum values;
-  - a local redeclared in the same scope;
-  - `break` outside a loop or switch, `continue` outside a loop;
-  - functions of one name with the same parameters' types (names and
-    defaults aside; a method's `const` counts);
-  - a non-`void` function or `get` accessor that doesn't return on every
-    path (a loop never counts as returning, an endless one or one whose
-    body returns: AngelScript's compiler);
-  - a local at a function's top named as a parameter (parameters are of
-    the body's scope).
-- **Warnings:**
-  - unused locals (parameters and `_`-prefixed names excluded), at the
-    name;
-  - a local in an inner block hiding an outer local or parameter;
-  - an endless `while (true)` / `for (;;)` with no `break` or `return`;
-  - empty `if` bodies.
-
-Lambdas and property accessors are checked as functions; `set` has its
-implicit `value`.
-
-Semantic highlighting:
-
-- **Declarations and type names:** namespaces, classes, interfaces,
-  enums and enum values, funcdefs and typedefs (`type`), functions,
-  methods and constructors, fields, virtual properties, parameters,
-  locals, globals, and constants (`readonly`).
-- **Contextual keywords:** `this`, `super`, `get`, `set`, `override`,
-  `final`, `shared`, `from` and lambda `function` are highlighted as
-  keywords where they act as keywords.
-- **Assignments** get the `modification` modifier.
-
-It runs on the tolerant token stream: a type in declaration position
-marks its names as types, and the name after it as a declaration.
-
-**Symbols** (`symbols`, `semantic_tokens_and_symbols`): every name as a
-`parser_rs::Occurrence`, recorded by the highlighting classifier in the
-same pass, so they always agree.
+- Declarations and types: namespaces, classes, interfaces, enums and
+  values, funcdefs and typedefs (`type`), functions, methods,
+  constructors, fields, virtual properties, parameters, locals, globals,
+  constants (`readonly`). Contextual keywords (`this`, `super`, `get`,
+  `set`, `override`, `final`, `shared`, `from`, lambda `function`) as
+  keywords where they act so. Assignments: `modification`. A type in
+  declaration position marks its names as types and the next name as a
+  declaration.
 
 | names | scope |
-|-------|-------|
-| namespaces, classes, interfaces, enums and their values, funcdefs, typedefs, global functions and variables | project, **in their namespace**: each records the namespace it's declared in or used from, and the qualifier written before it (`A::B` in `A::B::C`, `::` for the global namespace); the editor resolves a use from its namespace outwards (`Occurrence::resolve`). An enum's name in a qualifier is dropped: `Color::Red` and `Red` are the value in the enum's namespace |
-| class members: fields, methods, constructors, virtual properties; any name after `.` | `Member`: matched by name, since `obj.x` can't be tied to a class without type inference |
-| a bare name inside a class that names one of its members | that member (implicit `this`), resolved once the whole file is read |
-| parameters and locals (methods, lambdas and `get`/`set` accessors too, `set`'s implicit `value` included) | their function (`Local(n)`) |
-
-## Formatting
-
-`format::format(src, unit, lines)`: each line moved left or right to its
-level, never a line added, removed or joined, by the shared `{ }` engine
-(`parser_rs::format::braces`; see the
-[`parser-rs` README](../parser-rs/README.md#13-formatting-only-moves-lines)).
-`case` and `default` labels stand at their `switch`'s level, as
-AngelScript's manual has them, and so does a `{` right after one; the
-label's code is one deeper. A heredoc's lines stay.
-
-## CLI
-
-```sh
-cargo run -- file.as            # lint
-cargo run -- --ast file.as      # indented AST tree
-cargo run -- --dot file.as      # Graphviz DOT
-cargo run -- --html file.as > file.ast.html && open file.ast.html
-```
-
-## Tests
-
-```sh
-cargo test
-UPDATE_SNAPSHOTS=1 cargo test --test html_snapshot   # regenerate HTML goldens
-AS_RS_CORPUS=../maps/SSD/root cargo test --test against_angelscript   # more scripts held against AngelScript
-```
-
-**Against AngelScript itself** (`tests/against_angelscript.rs`): the
-original compiler, built by [`as-cpp`](../as-cpp) (a dev-dependency),
-reads the same scripts:
-
-- the parser: each script of `tests/angelscript` (and of the folder in
-  `AS_RS_CORPUS`), then each of its tokens taken out and each doubled, in
-  turn (a space in its place; about 2000 scripts): one that AngelScript's
-  parser takes and as-rs doesn't, or the other way round, fails the test.
-  as-rs is told the engine's types (`parse_with_types`); nothing's left
-  out;
-- the linter: small scripts whose rules both have (missing return,
-  `break`/`continue` outside, duplicates, a hidden variable), each said
-  at the same line by both. One's alone: as-rs's unused locals, empty
-  branches and endless loops; AngelScript's "Unreachable code".
-
-`cargo run --example check -- file.as` in as-cpp shows what AngelScript
-says of a script.
+|---|---|
+| namespaces, classes, interfaces, enums and values, funcdefs, typedefs, global functions and variables | project, **in their namespace**: each records the namespace it's in or used from and the qualifier written (`A::B` in `A::B::C`, `::` global); the editor resolves a use outward (`Occurrence::resolve`). An enum's name in a qualifier is dropped (`Color::Red` = `Red` in the enum's namespace) |
+| class members, any name after `.` | `Member`: by name (no type inference) |
+| a bare name in a class naming one of its members | that member (implicit `this`), resolved after the file is read |
+| parameters, locals (methods, lambdas, accessors, `set`'s `value`) | their function (`Local(n)`) |
