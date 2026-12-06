@@ -15,3 +15,7 @@ path = "src/lib.rs"
 
 [dependencies]
 parser-rs = { path = "../parser-rs" }
+
+[dev-dependencies]
+# AngelScript's own compiler, to hold the parser and the linter against.
+as-cpp = { path = "../as-cpp" }

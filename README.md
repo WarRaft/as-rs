@@ -158,6 +158,14 @@ Supported: everything in the reference above, and:
   (`override` ...) follows the `)`, or `;` in an interface or after
   `external` (AngelScript's compiler tells them so: `array<int> a(n + 1);`).
 
+- an init list anywhere an expression is (`x = {1, 2};`, `f({1})`), an
+  element left out (`{1,,3}`), and a type's temporary made of one
+  (`array<int> = {1, 2}`);
+- a lambda's parameter a type alone (`function(int) {}`);
+- AngelScript's stricter places: a declaration alone as a body
+  (`if (c) int x;`), a trailing `,` in arguments, `const` after a
+  method's parameters twice, a statement after a case's `break;`: errors.
+
 Not yet: metadata/attributes in `[...]`, named arguments (`f(b: 2)`).
 
 What a script means (types, overloads, the host's names) is AngelScript's
@@ -179,12 +187,17 @@ Lint rules:
     members and enum values;
   - a local redeclared in the same scope;
   - `break` outside a loop or switch, `continue` outside a loop;
+  - functions of one name with the same parameters' types (names and
+    defaults aside; a method's `const` counts);
   - a non-`void` function or `get` accessor that doesn't return on every
-    path (an endless loop counts as not returning).
+    path (a loop never counts as returning, an endless one or one whose
+    body returns: AngelScript's compiler);
+  - a local at a function's top named as a parameter (parameters are of
+    the body's scope).
 - **Warnings:**
   - unused locals (parameters and `_`-prefixed names excluded), at the
     name;
-  - a local hiding an outer local or parameter;
+  - a local in an inner block hiding an outer local or parameter;
   - an endless `while (true)` / `for (;;)` with no `break` or `return`;
   - empty `if` bodies.
 
@@ -240,4 +253,24 @@ cargo run -- --html file.as > file.ast.html && open file.ast.html
 ```sh
 cargo test
 UPDATE_SNAPSHOTS=1 cargo test --test html_snapshot   # regenerate HTML goldens
+AS_RS_CORPUS=../maps/SSD/root cargo test --test against_angelscript   # more scripts held against AngelScript
 ```
+
+**Against AngelScript itself** (`tests/against_angelscript.rs`): the
+original compiler, built by [`as-cpp`](../as-cpp) (a dev-dependency),
+reads the same scripts:
+
+- the parser: each script of `tests/angelscript` (and of the folder in
+  `AS_RS_CORPUS`), then each of its tokens taken out and each doubled, in
+  turn (about 2000 scripts): one that AngelScript's parser takes and
+  as-rs doesn't, or the other way round, fails the test. Left out: a
+  name that's no type doubled (`v v`): AngelScript's parser knows the
+  types, the host's too (`T x` a declaration only when `T` is one), as-rs
+  reads any name as one;
+- the linter: small scripts whose rules both have (missing return,
+  `break`/`continue` outside, duplicates, a hidden variable), each said
+  at the same line by both. One's alone: as-rs's unused locals, empty
+  branches and endless loops; AngelScript's "Unreachable code".
+
+`cargo run --example check -- file.as` in as-cpp shows what AngelScript
+says of a script.

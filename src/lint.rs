@@ -50,8 +50,35 @@ fn duplicates<'a>(what: &str, names: impl Iterator<Item = (&'a str, usize)>, dia
     }
 }
 
+/// Functions of one name and the same parameters' types (their names and
+/// defaults aside; a method's `const` counts): AngelScript's "A function
+/// with the same name and parameters already exists".
+fn same_functions<'a>(functions: impl Iterator<Item = &'a FunctionDecl>, diags: &mut Vec<Diagnostic>) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for f in functions {
+        let params: Vec<String> = f.params.iter().map(|p| format!("{}{:?}", p.ty.display(), p.by_ref)).collect();
+        let key = format!("{}{}({}){}", if f.destructor { "~" } else { "" }, f.name.name, params.join(","), f.modifiers.const_method);
+        if let Some(&first) = seen.get(&key) {
+            diags.push(Diagnostic::error(
+                rule::DUPLICATE_DECLARATION,
+                format!("'{}' with the same parameters is already declared (line {first})", f.name.name),
+                f.line,
+            ));
+        } else {
+            seen.insert(key, f.line);
+        }
+    }
+}
+
 impl Linter {
     fn items(&mut self, items: &[Item]) {
+        same_functions(
+            items.iter().filter_map(|i| match i {
+                Item::Function(f) => Some(f),
+                _ => None,
+            }),
+            &mut self.diags,
+        );
         // functions may be overloaded; every other name must be unique
         duplicates(
             "declaration",
@@ -98,6 +125,13 @@ impl Linter {
             members.iter().filter_map(|m| match m {
                 Member::Var(v) => Some((v.name.name.as_str(), v.line)),
                 Member::Property(prop) => Some((prop.name.name.as_str(), prop.line)),
+                _ => None,
+            }),
+            &mut self.diags,
+        );
+        same_functions(
+            members.iter().filter_map(|m| match m {
+                Member::Method(f) => Some(f),
                 _ => None,
             }),
             &mut self.diags,
@@ -158,8 +192,9 @@ impl Linter {
         let saved_locals = std::mem::take(&mut self.locals);
         let saved_blocks = std::mem::take(&mut self.blocks);
         let saved_loops = std::mem::take(&mut self.breakables);
-        // parameters live in a scope around the body's, so a local of the
-        // same name hides one rather than redeclaring it
+        // parameters are of the body's own scope: a local of the same name
+        // at its top redeclares one (AngelScript's "'p' is already
+        // declared"), in a block inside it hides one
         self.open();
         for (name, line) in params {
             self.locals.push(Local {
@@ -170,7 +205,7 @@ impl Linter {
                 param: true,
             });
         }
-        self.scoped(body);
+        self.block(body);
         self.close();
         self.locals = saved_locals;
         self.blocks = saved_blocks;
@@ -353,8 +388,9 @@ fn is_true(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::Bool(true))
 }
 
-/// Whether `stmts`, run to the end, always leave via `return` (or never
-/// finish: an endless loop).
+/// Whether `stmts`, run to the end, always leave via `return`. A loop
+/// never counts, an endless one or one whose body returns (AngelScript's
+/// compiler says "Not all paths return a value" of them).
 fn always_returns(stmts: &[Stmt]) -> bool {
     stmts.iter().any(|s| match s {
         Stmt::Return { .. } => true,
@@ -364,8 +400,6 @@ fn always_returns(stmts: &[Stmt]) -> bool {
             else_body: Some(else_body),
             ..
         } => always_returns(then_body) && always_returns(else_body),
-        Stmt::While { cond, body, .. } | Stmt::DoWhile { cond, body, .. } => is_true(cond) && !breaks(body),
-        Stmt::For { cond, body, .. } => cond.as_ref().is_none_or(is_true) && !breaks(body),
         Stmt::Switch { cases, .. } => {
             cases.iter().any(|c| c.labels.contains(&None))
                 && cases.iter().all(|c| c.body.is_empty() || always_returns(&c.body))

@@ -594,11 +594,14 @@ impl Parser {
 
     /// `const`, `final`, `override`, `property`, `explicit` after a
     /// parameter list.
+    /// After a function's parameters: `const` (once, first), then its
+    /// words in any order (AngelScript's).
     fn func_tail_modifiers(&mut self, m: &mut Modifiers) {
+        if self.eat(&kw(Kw::Const)) {
+            m.const_method = true;
+        }
         loop {
-            if self.eat(&kw(Kw::Const)) {
-                m.const_method = true;
-            } else if self.eat_word("final") {
+            if self.eat_word("final") {
                 m.is_final = true;
             } else if self.eat_word("override") {
                 m.is_override = true;
@@ -786,8 +789,14 @@ impl Parser {
         if self.check(&p(Punct::LBrace)) {
             self.block()
         } else {
+            // A declaration alone is no body (`if (c) int x;`): AngelScript's
+            // "Unexpected variable declaration".
+            let at = self.ts.peek().clone();
             let mut out = Vec::new();
             self.stmt(&mut out)?;
+            if matches!(out.first(), Some(Stmt::Var(_))) {
+                return Err(ParseError::at("unexpected variable declaration", at.line, at.col));
+            }
             Ok(out)
         }
     }
@@ -943,12 +952,18 @@ impl Parser {
             if labels.is_empty() {
                 return Err(self.unexpected("'case' or 'default'"));
             }
+            // A case's statements end at its `break;` (AngelScript's: only
+            // `case`, `default` or `}` after it).
             let mut body = Vec::new();
             while !matches!(
                 self.ts.peek_kind(),
                 TokenKind::Keyword(Kw::Case | Kw::Default) | TokenKind::Punct(Punct::RBrace) | TokenKind::Eof
             ) {
+                let broke = self.check(&kw(Kw::Break));
                 self.stmt(&mut body)?;
+                if broke && !matches!(self.ts.peek_kind(), TokenKind::Keyword(Kw::Case | Kw::Default) | TokenKind::Punct(Punct::RBrace)) {
+                    return Err(self.unexpected("'case', 'default' or '}' after 'break;'"));
+                }
             }
             cases.push(Case {
                 labels,
@@ -975,20 +990,37 @@ impl Parser {
         }
     }
 
+    /// `{a, {b}, c}`; an element may be left out (`{1,,3}`, `{1,}`): it's
+    /// none (AngelScript's: its type's default, where the list allows).
     fn init_list(&mut self) -> PResult<Expr> {
         let open = self.ts.peek().clone();
-        let items = self.args(Punct::LBrace, Punct::RBrace)?;
+        self.expect(p(Punct::LBrace))?;
+        let mut items = Vec::new();
+        while !self.check(&p(Punct::RBrace)) {
+            if self.eat(&p(Punct::Comma)) {
+                continue;
+            }
+            items.push(self.init_expr()?);
+            if !self.check(&p(Punct::RBrace)) {
+                self.expect(p(Punct::Comma))?;
+            }
+        }
+        self.expect(p(Punct::RBrace))?;
         Ok(Expr::new(ExprKind::InitList(items), open.span().join(self.ts.prev().span())))
     }
 
-    /// `open expr, expr close` (items may be init lists).
+    /// `open expr, expr close` (items may be init lists): a call's, an
+    /// index's or a constructor's arguments.
     fn args(&mut self, open: Punct, close: Punct) -> PResult<Vec<Expr>> {
         self.expect(p(open))?;
         let mut items = Vec::new();
-        while !self.check(&p(close)) {
-            items.push(self.init_expr()?);
-            if !self.eat(&p(Punct::Comma)) {
-                break;
+        // After a `,` an argument (none trailing: AngelScript's).
+        if !self.check(&p(close)) {
+            loop {
+                items.push(self.init_expr()?);
+                if !self.eat(&p(Punct::Comma)) {
+                    break;
+                }
             }
         }
         self.expect(p(close))?;
@@ -1134,20 +1166,22 @@ impl Parser {
             TokenKind::Keyword(k) if PRIMITIVES.contains(k) => {
                 // `int(x)`: a conversion / construction
                 let ty = self.type_ref()?;
-                let args = self.args(Punct::LParen, Punct::RParen)?;
+                let args = self.construct_args()?;
                 let span = tok.span().join(self.ts.prev().span());
                 Ok(Expr::new(ExprKind::Construct(ty, args), span))
             }
             TokenKind::Ident(_) | TokenKind::Punct(Punct::ColonColon) => {
-                // `array<int>(3)`: a templated type being constructed
+                // `array<int>(3)`, `array<int> = {1, 2}`: a templated type
+                // being constructed
                 if let Some(ty) = self.attempt(|this| {
                     let ty = this.type_ref()?;
-                    if ty.template.is_empty() || !this.check(&p(Punct::LParen)) {
+                    let list = this.check(&p(Punct::Assign)) && this.ts.nth_kind(1) == &p(Punct::LBrace);
+                    if ty.template.is_empty() || !(this.check(&p(Punct::LParen)) || list) {
                         return Err(this.error("not a construction"));
                     }
                     Ok(ty)
                 }) {
-                    let args = self.args(Punct::LParen, Punct::RParen)?;
+                    let args = self.construct_args()?;
                     let span = tok.span().join(self.ts.prev().span());
                     return Ok(Expr::new(ExprKind::Construct(ty, args), span));
                 }
@@ -1164,6 +1198,17 @@ impl Parser {
             }
             other => Err(self.error(format!("unexpected {other} in expression"))),
         }
+    }
+
+    /// A construction's arguments after its type: `(args)`, or `= {list}`
+    /// (AngelScript's temporary of a type made of an init list: the list
+    /// its one argument).
+    fn construct_args(&mut self) -> PResult<Vec<Expr>> {
+        if self.check(&p(Punct::Assign)) && self.ts.nth_kind(1) == &p(Punct::LBrace) {
+            self.ts.advance();
+            return Ok(vec![self.init_list()?]);
+        }
+        self.args(Punct::LParen, Punct::RParen)
     }
 
     /// `function(a, int b) { ... }`: parameter types are optional.
@@ -1190,14 +1235,11 @@ impl Parser {
                     default: None,
                 }
             } else {
+                // A type without a name (`function(int) {}`) is AngelScript's.
                 let ty = self.type_ref()?;
                 let by_ref = self.by_ref();
-                Param {
-                    ty,
-                    by_ref,
-                    name: Some(self.name()?),
-                    default: None,
-                }
+                let name = if matches!(self.ts.peek_kind(), TokenKind::Punct(Punct::Comma | Punct::RParen)) { None } else { Some(self.name()?) };
+                Param { ty, by_ref, name, default: None }
             };
             params.push(param);
             if !self.eat(&p(Punct::Comma)) {

@@ -31,7 +31,10 @@ fn flags_unused_redeclared_and_shadowing_locals() {
     assert!(has(&lint_body("int a; int a; a++;"), Level::Error, "already declared in this scope"));
     let d = lint_body("int a = 1; { int a = 2; a++; } a++;");
     assert!(has(&d, Level::Warning, "hides a variable"));
-    assert!(has(&lint_src("void f(int p) { int p = 1; p++; }"), Level::Warning, "hides"));
+    // a parameter is of the body's scope (AngelScript's): redeclared at its
+    // top, hidden in a block inside it
+    assert!(has(&lint_src("void f(int p) { int p = 1; p++; }"), Level::Error, "already declared"));
+    assert!(has(&lint_src("void f(int p) { { int p = 1; p++; } }"), Level::Warning, "hides"));
     // `x = 1` writes, doesn't read
     assert!(has(&lint_body("int x; x = 1;"), Level::Warning, "unused variable 'x'"));
 }
@@ -50,7 +53,9 @@ fn requires_returns_on_all_paths() {
     let d = lint_src("int f(bool b) { if (b) return 1; }");
     assert!(has(&d, Level::Error, "not all paths of 'f' return a value"));
     assert!(lint_src("int f(bool b) { if (b) return 1; else return 2; }").is_empty());
-    assert!(lint_src("int f() { while (true) { } }").iter().all(|d| !d.message.contains("not all paths")));
+    // a loop never counts as returning (AngelScript's compiler)
+    assert!(has(&lint_src("int f() { while (true) { } }"), Level::Error, "not all paths"));
+    assert!(has(&lint_src("int f() { do { return 1; } while (true); }"), Level::Error, "not all paths"));
     assert!(lint_src("int f(int v) { switch (v) { case 1: return 1; default: return 0; } }").is_empty());
     assert!(lint_src("void f() { }").is_empty());
     let d = lint_src("class C { int v { get { } } }");
@@ -81,4 +86,13 @@ fn unused_said_at_its_name_and_directives_read_past() {
     assert_eq!(d.len(), 1, "{d:?}");
     let span = d[0].span.expect("a span");
     assert_eq!((span.start_line, span.start_col, span.end_col), (3, 9, 10));
+}
+
+/// One name, the same parameters' types: a duplicate (an overload isn't).
+#[test]
+fn same_functions_are_duplicates() {
+    assert!(has(&lint_src("void f(int a) {}\nvoid f(int b) {}"), Level::Error, "same parameters"));
+    assert!(lint_src("void f(int a) {}\nvoid f(float a) {}\nvoid f(const int &in a) {}").is_empty());
+    assert!(has(&lint_src("class C { void m() {} void m() {} }"), Level::Error, "same parameters"));
+    assert!(lint_src("class C { void m() {} void m() const {} }").is_empty());
 }
