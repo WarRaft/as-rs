@@ -66,6 +66,10 @@ is a case as-rs misses).
 - Highlighting runs on the tolerant token stream; symbols come from the
   same classifier.
 
+## Quick fixes
+
+`fix::actions(src, from, to)`: the editor's light bulb, `parser_rs::quickfix`'s with this crate's tree and lint: an empty `else`, an unused local (of a value type: another's runs its constructor) whose value is a literal or a name, removed with its line.
+
 ## Status
 
 Beyond the language: `using namespace A::B;`; init lists anywhere an
