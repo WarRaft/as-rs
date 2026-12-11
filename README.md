@@ -79,6 +79,14 @@ rawcodes are as-cpp's concern.
 
 Not yet: metadata/attributes `[...]`, named arguments (`f(b: 2)`).
 
+
+## Blocks
+
+`blocks::blocks(src)`: AngelScript's blocks (`parser_rs::blocks::Block`) by its
+tokens, its `{ }`: the editor's folds and declarations' ends come from
+them. `blocks::close_after(src, line)`: what a line broken after `line`
+closes (a `{` left open: its `}`).
+
 ## Reference: lint
 
 - **Errors:** duplicate globals (functions may overload), class members,

@@ -2,6 +2,7 @@
 //! like the other language crates; everything not AngelScript-specific
 //! comes from `parser-rs` (see its README for the shared design).
 
+pub mod blocks;
 pub mod ast;
 pub mod fix;
 pub mod format;
