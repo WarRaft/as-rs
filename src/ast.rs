@@ -189,6 +189,7 @@ pub struct ClassDecl {
     pub modifiers: Modifiers,
     pub mixin: bool,
     pub name: Name,
+    /// As written, scoped: `ns::Base`.
     pub bases: Vec<Name>,
     /// `None` for an external declaration `class Name;`.
     pub members: Option<Vec<Member>>,
@@ -199,6 +200,7 @@ pub struct ClassDecl {
 pub struct InterfaceDecl {
     pub modifiers: Modifiers,
     pub name: Name,
+    /// As written, scoped: `ns::Base`.
     pub bases: Vec<Name>,
     pub methods: Vec<FunctionDecl>,
     pub line: usize,

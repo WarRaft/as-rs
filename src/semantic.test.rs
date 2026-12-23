@@ -260,3 +260,14 @@ fn members_and_locals_have_no_namespace() {
         assert_eq!((o.namespace.as_str(), o.qualifier), ("", None), "{}", o.name);
     }
 }
+
+#[test]
+fn a_namespace_written_with_scopes_is_nested() {
+    let src = "namespace A::B { class C { } }\nnamespace A { void f() { B::C@ c; } }\nclass D : A::B::C { }";
+    assert_eq!(
+        places(src, "C"),
+        vec![place("A::B", None, true), place("A", Some("B"), false), place("", Some("A::B"), false)]
+    );
+    assert_eq!(places(src, "B")[0].2, true);
+    assert_eq!(places(src, "A")[0].2, true);
+}

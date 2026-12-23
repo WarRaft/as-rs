@@ -77,3 +77,19 @@ fn skips_comments() {
         ]
     );
 }
+
+#[test]
+fn strings_go_over_lines_and_a_real_may_end_in_a_dot() {
+    // UjAPI sets asEP_ALLOW_MULTILINE_STRINGS; AngelScript reads `11.` as a real.
+    assert_eq!(
+        kinds("\"a\nb\" 'c\nd' 11. * x"),
+        vec![
+            TokenKind::Str("a\nb".into()),
+            TokenKind::Str("c\nd".into()),
+            TokenKind::Real(11.0),
+            TokenKind::Punct(Punct::Star),
+            TokenKind::Ident("x".into()),
+            TokenKind::Eof,
+        ]
+    );
+}

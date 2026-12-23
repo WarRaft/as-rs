@@ -426,12 +426,19 @@ impl Parser {
 
     fn item(&mut self) -> PResult<Vec<Item>> {
         let line = self.line();
+        // `namespace A::B { }` is `namespace A { namespace B { } }`.
         if self.eat(&kw(Kw::Namespace)) {
-            let name = self.name()?;
+            let mut names = vec![self.name()?];
+            while self.eat(&p(Punct::ColonColon)) {
+                names.push(self.name()?);
+            }
             self.expect(p(Punct::LBrace))?;
-            let items = self.items()?;
+            let mut items = self.items()?;
             self.expect(p(Punct::RBrace))?;
-            return Ok(vec![Item::Namespace { name, items, line }]);
+            while let Some(name) = names.pop() {
+                items = vec![Item::Namespace { name, items, line }];
+            }
+            return Ok(items);
         }
         // `using namespace A::B;`
         if self.is_word("using") && self.ts.nth_kind(1) == &kw(Kw::Namespace) {
@@ -497,11 +504,28 @@ impl Parser {
         }])
     }
 
+    /// `A::B::C` (or `::C`) as one name, written as it is.
+    fn scoped_name(&mut self) -> PResult<Name> {
+        let start = self.ts.peek().span();
+        let mut name = String::new();
+        if self.eat(&p(Punct::ColonColon)) {
+            name.push_str("::");
+        }
+        let mut last = self.name()?;
+        name.push_str(&last.name);
+        while self.eat(&p(Punct::ColonColon)) {
+            last = self.name()?;
+            name.push_str("::");
+            name.push_str(&last.name);
+        }
+        Ok(Name { name, span: start.join(last.span) })
+    }
+
     fn bases(&mut self) -> PResult<Vec<Name>> {
         let mut bases = Vec::new();
         if self.eat(&p(Punct::Colon)) {
             loop {
-                bases.push(self.name()?);
+                bases.push(self.scoped_name()?);
                 if !self.eat(&p(Punct::Comma)) {
                     break;
                 }

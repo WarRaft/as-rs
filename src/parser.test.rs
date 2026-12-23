@@ -236,3 +236,16 @@ fn types_asked_where_angelscript_asks() {
     // Not knowing them: any name may be a type.
     assert!(crate::parse("void f() { b b = 3; }").is_ok());
 }
+
+#[test]
+fn parses_scoped_namespaces_and_bases() {
+    let s = parse("namespace A::B { class C { } }\nclass D : A::B::C, ::I { }");
+    let Item::Namespace { name, items, .. } = &s.items[0] else { unreachable!() };
+    assert_eq!(name.name, "A");
+    let Item::Namespace { name, items, .. } = &items[0] else { unreachable!() };
+    assert_eq!(name.name, "B");
+    assert!(matches!(items[0], Item::Class(_)));
+    let Item::Class(d) = &s.items[1] else { unreachable!() };
+    let bases: Vec<&str> = d.bases.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(bases, ["A::B::C", "::I"]);
+}

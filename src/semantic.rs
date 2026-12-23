@@ -245,6 +245,19 @@ fn contextual_keyword(name: &str, prev: Option<&Token>, next: Option<&Token>) ->
     tail || modifier || from
 }
 
+/// The names of `A::B` from `toks[i]`, after `namespace`: each with its index.
+fn namespace_path(toks: &[Token], mut i: usize) -> Vec<(usize, &str)> {
+    let mut path = Vec::new();
+    while let Some(n) = ident(toks.get(i)) {
+        path.push((i, n));
+        if !is_p(toks.get(i + 1), Punct::ColonColon) {
+            break;
+        }
+        i += 2;
+    }
+    path
+}
+
 struct Classifier<'a> {
     toks: &'a [Token],
     sym: Symbols,
@@ -259,7 +272,7 @@ impl<'a> Classifier<'a> {
             match &t.kind {
                 TokenKind::Keyword(Kw::Class) => sym.classes.extend(name(1)),
                 TokenKind::Keyword(Kw::Interface) => sym.interfaces.extend(name(1)),
-                TokenKind::Keyword(Kw::Namespace) => sym.namespaces.extend(name(1)),
+                TokenKind::Keyword(Kw::Namespace) => sym.namespaces.extend(namespace_path(toks, i + 1).into_iter().map(|(_, n)| n.to_string())),
                 TokenKind::Keyword(Kw::Enum) => {
                     sym.enums.extend(name(1));
                     in_enum = true;
@@ -377,6 +390,8 @@ impl<'a> Classifier<'a> {
         // indices of names inside a type, and of declared names
         let mut type_tokens: HashSet<usize> = HashSet::new();
         let mut decl_names: HashSet<usize> = HashSet::new();
+        // the names of `namespace A::B`
+        let mut namespace_names: HashSet<usize> = HashSet::new();
 
         for (i, t) in toks.iter().enumerate() {
             let prev = i.checked_sub(1).and_then(|j| toks.get(j));
@@ -436,7 +451,9 @@ impl<'a> Classifier<'a> {
                 k => {
                     match k {
                         TokenKind::Keyword(Kw::Namespace) => {
-                            pending = Some(Scope::Namespace(ident(next).unwrap_or_default().to_string()));
+                            let path: Vec<&str> = namespace_path(toks, i + 1).into_iter().map(|(_, n)| n).collect();
+                            pending = Some(Scope::Namespace(path.join("::")));
+                            namespace_names.extend(namespace_path(toks, i + 1).into_iter().map(|(j, _)| j));
                         }
                         TokenKind::Keyword(Kw::Class) => {
                             pending = Some(Scope::Class(ident(next).unwrap_or_default().to_string()));
@@ -533,7 +550,7 @@ impl<'a> Classifier<'a> {
                 SemanticToken::at(t, T::Keyword, Modifiers::NONE)
             } else if contextual_keyword(name, prev, next) && !decl_names.contains(&i) && !type_tokens.contains(&i) {
                 SemanticToken::at(t, T::Keyword, Modifiers::NONE)
-            } else if is_kw(prev, Kw::Namespace) {
+            } else if namespace_names.contains(&i) {
                 syms.push(occurrence(t, name, K::Namespace, true, p));
                 SemanticToken::at(t, T::Namespace, decl)
             } else if is_kw(prev, Kw::Class) {
