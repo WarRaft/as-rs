@@ -271,3 +271,12 @@ fn a_namespace_written_with_scopes_is_nested() {
     assert_eq!(places(src, "B")[0].2, true);
     assert_eq!(places(src, "A")[0].2, true);
 }
+
+#[test]
+fn directives_are_macros_and_their_files_strings() {
+    let src = "#include \"acf.as\"\n\t#include \"..\\\\API\\\\General.as\" // why\n#if DEBUG\n#endif\n// #include \"no.as\"\nvoid main() { }\n";
+    let got: Vec<(usize, usize, usize, T)> = semantic_tokens(src).iter().filter(|t| t.line < 6).map(|t| (t.line, t.start_col, t.end_col, t.ty)).collect();
+    assert_eq!(got[..], [(5, 1, 20, T::Comment), (1, 1, 9, T::Macro), (1, 10, 18, T::String), (2, 2, 10, T::Macro), (2, 11, 32, T::String), (3, 1, 4, T::Macro), (4, 1, 7, T::Macro)]);
+    let files: Vec<(String, usize, usize, usize)> = includes(src).into_iter().map(|(n, s)| (n, s.start_line, s.start_col, s.end_col)).collect();
+    assert_eq!(files, [("acf.as".to_string(), 1, 11, 17), ("..\\\\API\\\\General.as".to_string(), 2, 12, 31)]);
+}

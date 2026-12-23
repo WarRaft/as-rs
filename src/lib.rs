@@ -21,7 +21,7 @@ pub use lint::{lint, Diagnostic, Level};
 pub use parser::{ParseError, Parser};
 pub use printer::{render_dot, render_tree};
 pub use query::{find_node_at, find_node_in, AstRef};
-pub use semantic::{encoded_semantic_tokens, semantic_tokens, semantic_tokens_and_symbols, symbols};
+pub use semantic::{encoded_semantic_tokens, includes, semantic_tokens, semantic_tokens_and_symbols, symbols};
 
 /// Parses AngelScript source into an AST.
 pub fn parse(src: &str) -> Result<Script, ParseError> {

@@ -39,7 +39,7 @@ use crate::lexer::SPEC;
 use crate::token::{Kw, Punct, Token, TokenKind, PRIMITIVES};
 use parser_rs::semantic::{self, comment_tokens, lexical_type};
 use parser_rs::{
-    Modifiers, Occurrence, Scope as SymScope, SemanticModifier as M, SemanticToken, SemanticType as T,
+    Modifiers, Occurrence, Span, Scope as SymScope, SemanticModifier as M, SemanticToken, SemanticType as T,
     SymbolKind as K,
 };
 
@@ -57,10 +57,64 @@ pub fn symbols(src: &str) -> Vec<Occurrence> {
 /// same classification.
 pub fn semantic_tokens_and_symbols(src: &str) -> (Vec<SemanticToken>, Vec<Occurrence>) {
     let lexed = parser_rs::tokenize_lossy(src, &SPEC);
-    let mut out = comment_tokens(&lexed.comments, src);
+    let (directives, comments) = split_directives(&lexed.comments, src);
+    let mut out = comment_tokens(&comments, src);
+    out.extend(directives.iter().flat_map(|d| directive_tokens(d.0, &d.1)));
     let mut syms = Vec::new();
     Classifier::new(&lexed.tokens).run(&mut out, &mut syms);
     (out, syms)
+}
+
+/// The builder's directives (`#include "a.as"`, `#if X`: comments to the
+/// lexer), each with its text, and the comments that are ones.
+fn split_directives(comments: &[Span], src: &str) -> (Vec<(Span, String)>, Vec<Span>) {
+    let lines: Vec<&str> = parser_rs::lines::lines(src).collect();
+    let mut directives = Vec::new();
+    let mut rest = Vec::new();
+    for &c in comments {
+        let text: String = lines.get(c.start_line - 1).map(|l| l.chars().skip(c.start_col - 1).collect()).unwrap_or_default();
+        if text.starts_with('#') {
+            directives.push((c, text));
+        } else {
+            rest.push(c);
+        }
+    }
+    (directives, rest)
+}
+
+/// A directive's name (`#include`) as `macro`, the file it names (its
+/// quotes too) a string.
+fn directive_tokens(at: Span, text: &str) -> Vec<SemanticToken> {
+    let token = |from: usize, to: usize, ty| SemanticToken::new(at.start_line, at.start_col + from, at.start_col + to, ty, Modifiers::NONE);
+    let hash = 1 + text.chars().skip(1).take_while(|c| c.is_whitespace()).count();
+    let name = text.chars().skip(hash).take_while(|c| c.is_alphanumeric()).count();
+    let mut out = vec![token(0, hash + name, T::Macro)];
+    if let Some((from, to)) = quoted(text) {
+        out.push(token(from - 1, to + 1, T::String));
+    }
+    out
+}
+
+/// Where the text between a directive's quotes is, in characters.
+fn quoted(text: &str) -> Option<(usize, usize)> {
+    let mut quotes = text.chars().enumerate().filter(|(_, c)| *c == '"').map(|(i, _)| i);
+    Some((quotes.next()? + 1, quotes.next()?))
+}
+
+/// The files `src` includes: each `#include "a.as"`'s name as written, and
+/// where (without its quotes).
+pub fn includes(src: &str) -> Vec<(String, Span)> {
+    let lexed = parser_rs::tokenize_lossy(src, &SPEC);
+    split_directives(&lexed.comments, src)
+        .0
+        .into_iter()
+        .filter(|(_, text)| text[1..].trim_start().strip_prefix("include").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+        .filter_map(|(at, text)| {
+            let (from, to) = quoted(&text)?;
+            let name = text.chars().skip(from).take(to - from).collect();
+            Some((name, Span::new(at.start_line, at.start_col + from, at.start_line, at.start_col + to)))
+        })
+        .collect()
 }
 
 fn occurrence(t: &Token, name: &str, kind: K, declaration: bool, scope: SymScope) -> Occurrence {
