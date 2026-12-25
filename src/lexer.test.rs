@@ -47,12 +47,14 @@ fn tokenizes_literals() {
 #[test]
 fn tokenizes_angelscript_operators() {
     assert_eq!(
-        kinds("**= ** >>>= >>> ^^ :: @ ++ !"),
+        kinds("**= ** >>>= >>> <<<= <<< ^^ :: @ ++ !"),
         [
             Punct::StarStarAssign,
             Punct::StarStar,
             Punct::UShrAssign,
             Punct::UShr,
+            Punct::UShlAssign,
+            Punct::UShl,
             Punct::CaretCaret,
             Punct::ColonColon,
             Punct::At,

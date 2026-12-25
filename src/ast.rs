@@ -509,7 +509,10 @@ pub enum BinOp {
     BitAnd,
     Shl,
     Shr,
+    /// `>>>`: fills with zeros in UjAPI's (`>>` keeps the sign), the SDK's the other way about.
     UShr,
+    /// `<<<`, UjAPI's: `<<`, overloaded by `opUShl`.
+    UShl,
     Add,
     Sub,
     Mul,
@@ -533,4 +536,5 @@ pub enum AssignOp {
     Shl,
     Shr,
     UShr,
+    UShl,
 }

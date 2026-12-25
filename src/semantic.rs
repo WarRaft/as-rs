@@ -173,6 +173,7 @@ fn is_assign(t: Option<&Token>) -> bool {
                 | Punct::ShlAssign
                 | Punct::ShrAssign
                 | Punct::UShrAssign
+                | Punct::UShlAssign
         ))
     )
 }

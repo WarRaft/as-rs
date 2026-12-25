@@ -42,10 +42,10 @@ void statements() {
     try { b = a / 1; } catch { b = 0; }
     int t = a > b ? a : b;
     t = a ** 2;
-    t <<= 1; t >>= 1; t >>>= 1; t **= 2;
+    t <<= 1; t >>= 1; t >>>= 1; t <<<= 1; t **= 2;
     bool x = a == b ^^ a != b;
     bool y = not (a < b) and true or false xor true;
-    int bits = a & b | ~a ^ b << 1 >> 1 >>> 1;
+    int bits = a & b | ~a ^ b << 1 >> 1 >>> 1 <<< 1;
     Pred@ pr = function(v) { return v > 0; };
     Pred@ pr2 = function(int v) { return v < 0; };
     array<int> arr = {1, 2, 3};
