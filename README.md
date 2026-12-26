@@ -19,7 +19,7 @@ is a case as-rs misses).
   against_angelscript` (more scripts).
 - **CLI:** `cargo run -- file.as` (lint); `--ast`, `--dot`, `--html`.
   What AngelScript says: `cargo run --example check -- file.as` in as-cpp.
-- **Lint config:** [wc3-rs README](../wc3-rs/README.md#lint).
+- **Lint config:** [wc3-rs README](../wc3-rs/docs/lint.md).
 - **Language:** the AngelScript manual (`../AngelScript-doc`, sources in
   `../angelscript-master`). Host types (`string`, `array<T>`,
   `dictionary`, `print` …) are the host's; the language only has
