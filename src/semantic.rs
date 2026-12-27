@@ -56,12 +56,20 @@ pub fn symbols(src: &str) -> Vec<Occurrence> {
 /// Semantic tokens and symbol occurrences in one pass: they come from the
 /// same classification.
 pub fn semantic_tokens_and_symbols(src: &str) -> (Vec<SemanticToken>, Vec<Occurrence>) {
+    semantic_tokens_and_symbols_with(src, None)
+}
+
+/// The same, highlighted knowing the types declared elsewhere (`types`, the
+/// project's): `Item()` makes an object of another file's class, `Color::Red`
+/// is a value of its enum. The symbols are the same without them: the editor
+/// finds what they name.
+pub fn semantic_tokens_and_symbols_with(src: &str, types: Option<&HashSet<String>>) -> (Vec<SemanticToken>, Vec<Occurrence>) {
     let lexed = parser_rs::tokenize_lossy(src, &SPEC);
     let (directives, comments) = split_directives(&lexed.comments, src);
     let mut out = comment_tokens(&comments, src);
     out.extend(directives.iter().flat_map(|d| directive_tokens(d.0, &d.1)));
     let mut syms = Vec::new();
-    Classifier::new(&lexed.tokens).run(&mut out, &mut syms);
+    Classifier::new(&lexed.tokens, types).run(&mut out, &mut syms);
     (out, syms)
 }
 
@@ -97,24 +105,135 @@ fn directive_tokens(at: Span, text: &str) -> Vec<SemanticToken> {
 
 /// Where the text between a directive's quotes is, in characters.
 fn quoted(text: &str) -> Option<(usize, usize)> {
-    let mut quotes = text.chars().enumerate().filter(|(_, c)| *c == '"').map(|(i, _)| i);
-    Some((quotes.next()? + 1, quotes.next()?))
+    let mut chars = text.chars().enumerate();
+    let (from, quote) = chars.find(|(_, c)| matches!(c, '"' | '\''))?;
+    Some((from + 1, chars.find(|(_, c)| *c == quote)?.0))
 }
 
-/// The files `src` includes: each `#include "a.as"`'s name as written, and
-/// where (without its quotes).
+/// The files `src` includes: each `#include "a.as"`'s name as written (in
+/// `'` too), and where (without its quotes). One in an `#if` isn't: no word
+/// is defined, what's in it is left out.
 pub fn includes(src: &str) -> Vec<(String, Span)> {
     let lexed = parser_rs::tokenize_lossy(src, &SPEC);
+    let mut ifs = 0usize;
     split_directives(&lexed.comments, src)
         .0
         .into_iter()
-        .filter(|(_, text)| text[1..].trim_start().strip_prefix("include").is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_')))
+        .filter(|(_, text)| {
+            let word: String = text[1..].trim_start().chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            match word.as_str() {
+                "if" => ifs += 1,
+                "endif" => ifs = ifs.saturating_sub(1),
+                _ => {}
+            }
+            ifs == 0 && word == "include"
+        })
         .filter_map(|(at, text)| {
             let (from, to) = quoted(&text)?;
             let name = text.chars().skip(from).take(to - from).collect();
             Some((name, Span::new(at.start_line, at.start_col + from, at.start_line, at.start_col + to)))
         })
         .collect()
+}
+
+/// What a `{` opened.
+enum Around {
+    Namespace(String),
+    /// A class or an interface.
+    Type,
+    Other,
+}
+
+/// `f` told of each token what's open around it, outermost first; at last
+/// of the end.
+fn walk(toks: &[Token], mut f: impl FnMut(usize, &[Around])) {
+    let mut open: Vec<Around> = Vec::new();
+    let mut pending = None;
+    for (i, t) in toks.iter().enumerate() {
+        f(i, &open);
+        match &t.kind {
+            TokenKind::Keyword(Kw::Namespace) => pending = Some(Around::Namespace(namespace_path(toks, i + 1).iter().map(|(_, n)| *n).collect::<Vec<_>>().join("::"))),
+            TokenKind::Keyword(Kw::Class | Kw::Interface) => pending = Some(Around::Type),
+            TokenKind::Punct(Punct::Semicolon) => pending = None,
+            TokenKind::Punct(Punct::LBrace) => open.push(pending.take().unwrap_or(Around::Other)),
+            TokenKind::Punct(Punct::RBrace) => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    f(toks.len(), &open);
+}
+
+/// A `using namespace B;`: the names of `B` seen without it in `namespace`
+/// (every part of it, in every file of the module, before it too), or, in a
+/// function, in its block's lines `within`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Using {
+    pub namespace: String,
+    /// From the global namespace, wherever it's written.
+    pub target: String,
+    pub within: Option<(usize, usize)>,
+}
+
+/// Every `using namespace` of `src`.
+pub fn usings(src: &str) -> Vec<Using> {
+    if !src.contains("using") {
+        return Vec::new();
+    }
+    let toks = parser_rs::tokenize_lossy(src, &SPEC).tokens;
+    let mut out = Vec::new();
+    walk(&toks, |i, open| {
+        if ident(toks.get(i)) != Some("using") || !is_kw(toks.get(i + 1), Kw::Namespace) {
+            return;
+        }
+        let target = namespace_path(&toks, i + 2).iter().map(|(_, n)| *n).collect::<Vec<_>>().join("::");
+        let namespace = open.iter().filter_map(|a| if let Around::Namespace(n) = a { Some(n.as_str()) } else { None }).collect::<Vec<_>>().join("::");
+        let within = open.iter().any(|a| !matches!(a, Around::Namespace(_))).then(|| {
+            let mut depth = 0;
+            let end = toks[i..].iter().find(|t| {
+                match t.kind {
+                    TokenKind::Punct(Punct::LBrace) => depth += 1,
+                    TokenKind::Punct(Punct::RBrace) => depth -= 1,
+                    _ => {}
+                }
+                depth < 0
+            });
+            (toks[i].line, end.map_or(usize::MAX, |t| t.line))
+        });
+        if !target.is_empty() {
+            out.push(Using { namespace, target, within });
+        }
+    });
+    out
+}
+
+/// `#include`s in a place that does nothing for them: in a function an error
+/// (the compiler gets the directive as it is), in a namespace or a class a
+/// hint (the file is a section of its own, its names outside).
+pub fn include_places(src: &str) -> Vec<parser_rs::Diagnostic> {
+    let found = includes(src);
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let toks = parser_rs::tokenize_lossy(src, &SPEC).tokens;
+    let mut out = Vec::new();
+    let mut next = found.iter().peekable();
+    walk(&toks, |i, open| {
+        let here = toks.get(i).map_or((usize::MAX, 0), |t| (t.line, t.col));
+        while let Some((name, at)) = next.next_if(|(_, at)| (at.start_line, at.start_col) < here) {
+            let rule = parser_rs::rule::INCLUDE_PLACE;
+            let line = at.start_line;
+            let said = match open.last() {
+                None => continue,
+                _ if open.iter().any(|a| matches!(a, Around::Other)) => parser_rs::Diagnostic::error(rule, format!("#include \"{name}\" in a function: it goes outside, at the top level"), line),
+                Some(Around::Namespace(n)) => parser_rs::Diagnostic::info(rule, format!("#include \"{name}\" in namespace '{n}': its names aren't in it, the file is read on its own"), line),
+                _ => parser_rs::Diagnostic::info(rule, format!("#include \"{name}\" in a class: its names aren't in it, the file is read on its own"), line),
+            };
+            out.push(said.at(*at));
+        }
+    });
+    out
 }
 
 fn occurrence(t: &Token, name: &str, kind: K, declaration: bool, scope: SymScope) -> Occurrence {
@@ -240,6 +359,15 @@ fn type_end(toks: &[Token], mut i: usize) -> Option<usize> {
     Some(i)
 }
 
+/// The names after `class A :` (the keyword at `i`): `B`, `ns`, `C` of
+/// `: B, ns::C`. Types wherever they're declared, most often in another file.
+fn bases(toks: &[Token], i: usize) -> impl Iterator<Item = usize> + '_ {
+    let from = if is_p(toks.get(i + 2), Punct::Colon) { i + 3 } else { toks.len() };
+    (from..toks.len())
+        .take_while(|&j| matches!(kind(toks.get(j)), Some(TokenKind::Ident(_) | TokenKind::Punct(Punct::Comma | Punct::ColonColon))))
+        .filter(|&j| ident(toks.get(j)).is_some())
+}
+
 /// File-wide names collected up front.
 #[derive(Default)]
 struct Symbols {
@@ -316,10 +444,12 @@ fn namespace_path(toks: &[Token], mut i: usize) -> Vec<(usize, &str)> {
 struct Classifier<'a> {
     toks: &'a [Token],
     sym: Symbols,
+    /// Types of other files, where they're known.
+    elsewhere: Option<&'a HashSet<String>>,
 }
 
 impl<'a> Classifier<'a> {
-    fn new(toks: &'a [Token]) -> Self {
+    fn new(toks: &'a [Token], elsewhere: Option<&'a HashSet<String>>) -> Self {
         let mut sym = Symbols::default();
         let mut in_enum = false;
         for (i, t) in toks.iter().enumerate() {
@@ -361,7 +491,7 @@ impl<'a> Classifier<'a> {
                 _ => {}
             }
         }
-        Classifier { toks, sym }
+        Classifier { toks, sym, elsewhere }
     }
 
     /// The namespace path written before the name at `i`: `A::B` in
@@ -447,6 +577,8 @@ impl<'a> Classifier<'a> {
         let mut decl_names: HashSet<usize> = HashSet::new();
         // the names of `namespace A::B`
         let mut namespace_names: HashSet<usize> = HashSet::new();
+        // ... and of `using namespace A::B`
+        let mut shown_names: HashSet<usize> = HashSet::new();
 
         for (i, t) in toks.iter().enumerate() {
             let prev = i.checked_sub(1).and_then(|j| toks.get(j));
@@ -505,15 +637,23 @@ impl<'a> Classifier<'a> {
                 TokenKind::Ident(name) => name.as_str(),
                 k => {
                     match k {
+                        // (`using namespace`: opens none.)
+                        TokenKind::Keyword(Kw::Namespace) if ident(prev) == Some("using") => {
+                            shown_names.extend(namespace_path(toks, i + 1).into_iter().map(|(j, _)| j));
+                        }
                         TokenKind::Keyword(Kw::Namespace) => {
                             let path: Vec<&str> = namespace_path(toks, i + 1).into_iter().map(|(_, n)| n).collect();
                             pending = Some(Scope::Namespace(path.join("::")));
                             namespace_names.extend(namespace_path(toks, i + 1).into_iter().map(|(j, _)| j));
                         }
                         TokenKind::Keyword(Kw::Class) => {
+                            type_tokens.extend(bases(toks, i));
                             pending = Some(Scope::Class(ident(next).unwrap_or_default().to_string()));
                         }
-                        TokenKind::Keyword(Kw::Interface) => pending = Some(Scope::Interface),
+                        TokenKind::Keyword(Kw::Interface) => {
+                            type_tokens.extend(bases(toks, i));
+                            pending = Some(Scope::Interface);
+                        }
                         TokenKind::Keyword(Kw::Enum) => pending = Some(Scope::Enum),
                         TokenKind::Keyword(Kw::Const) if params_depth.is_none() => const_stmt = true,
                         TokenKind::Keyword(Kw::Funcdef | Kw::Typedef) => type_decl_stmt = true,
@@ -573,6 +713,7 @@ impl<'a> Classifier<'a> {
             let is_local = fn_names.is_some_and(|f| f.locals.contains(name));
             let fn_id = fn_names.map_or(0, |f| f.id);
             let class = in_class.filter(|c| !c.is_empty()).map(String::from);
+            let elsewhere = self.elsewhere.is_some_and(|e| e.contains(name));
             let p = SymScope::Project;
             // A project-scope reference; in a class, it may turn out to be
             // a member.
@@ -605,6 +746,11 @@ impl<'a> Classifier<'a> {
                 SemanticToken::at(t, T::Keyword, Modifiers::NONE)
             } else if contextual_keyword(name, prev, next) && !decl_names.contains(&i) && !type_tokens.contains(&i) {
                 SemanticToken::at(t, T::Keyword, Modifiers::NONE)
+            } else if name == "using" && is_kw(next, Kw::Namespace) {
+                SemanticToken::at(t, T::Keyword, Modifiers::NONE)
+            } else if shown_names.contains(&i) {
+                syms.push(occurrence(t, name, K::Namespace, false, p));
+                SemanticToken::at(t, T::Namespace, Modifiers::NONE)
             } else if namespace_names.contains(&i) {
                 syms.push(occurrence(t, name, K::Namespace, true, p));
                 SemanticToken::at(t, T::Namespace, decl)
@@ -707,7 +853,7 @@ impl<'a> Classifier<'a> {
                     SemanticToken::at(t, ty, m)
                 } else {
                     syms.push(occurrence(t, name, K::Namespace, false, p));
-                    SemanticToken::at(t, T::Namespace, Modifiers::NONE)
+                    SemanticToken::at(t, if elsewhere { T::Type } else { T::Namespace }, Modifiers::NONE)
                 }
             } else if self.sym.enum_values.contains(name) && (is_p(prev, Punct::ColonColon) || !is_param && !is_local) {
                 syms.push(occurrence(t, name, K::EnumMember, false, p));
@@ -725,7 +871,7 @@ impl<'a> Classifier<'a> {
                     SemanticToken::at(t, T::Class, Modifiers::NONE)
                 } else {
                     global_ref(syms, K::Function);
-                    SemanticToken::at(t, T::Function, Modifiers::NONE)
+                    SemanticToken::at(t, if elsewhere { T::Type } else { T::Function }, Modifiers::NONE)
                 }
             } else if self.is_known_type(name) {
                 syms.push(occurrence(t, name, self.type_symbol(name), false, p));
@@ -744,6 +890,15 @@ impl<'a> Classifier<'a> {
                 o.namespace = namespace.clone();
                 if !o.declaration {
                     o.qualifier = self.qualifier(toks, i);
+                    // (From the global namespace, wherever it's written.)
+                    if shown_names.contains(&i) && !o.qualifier.as_deref().is_some_and(|q| q.starts_with("::")) {
+                        o.qualifier = Some(format!("::{}", o.qualifier.as_deref().unwrap_or("")));
+                    }
+                } else if o.kind == K::Namespace
+                    && let Some(outer) = self.qualifier(toks, i)
+                {
+                    // (`B` of `namespace A::B` is in `A`.)
+                    o.namespace = if namespace.is_empty() { outer } else { format!("{namespace}::{outer}") };
                 }
             }
         }

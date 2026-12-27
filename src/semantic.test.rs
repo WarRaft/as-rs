@@ -280,3 +280,54 @@ fn directives_are_macros_and_their_files_strings() {
     let files: Vec<(String, usize, usize, usize)> = includes(src).into_iter().map(|(n, s)| (n, s.start_line, s.start_col, s.end_col)).collect();
     assert_eq!(files, [("acf.as".to_string(), 1, 11, 17), ("..\\\\API\\\\General.as".to_string(), 2, 12, 31)]);
 }
+
+#[test]
+fn bases_of_another_file_are_types() {
+    let src = "class A : Base, ns::Other {\n  int hp;\n}\ninterface I : IBase { }\nclass Half : Bas";
+    assert_eq!(find(src, 1, "Base", 0), (T::Type, m(&[])));
+    assert_eq!(find(src, 1, "ns", 0), (T::Namespace, m(&[])));
+    assert_eq!(find(src, 1, "Other", 0), (T::Type, m(&[])));
+    assert_eq!(find(src, 2, "hp", 0), (T::Property, m(&[M::Declaration])));
+    assert_eq!(find(src, 4, "IBase", 0), (T::Type, m(&[])));
+    assert_eq!(find(src, 5, "Bas", 0), (T::Type, m(&[])));
+    assert_eq!(occ(src, "Base"), vec![(1, K::Type, false, S::Project)]);
+}
+
+#[test]
+fn types_of_other_files_known() {
+    let types = ["Item", "Color"].map(String::from).into();
+    let src = "void f() {\n  Item@ a = Item();\n  int c = Color::Red;\n  int Item = 1;\n  g(Item);\n}";
+    let (tokens, known) = semantic_tokens_and_symbols_with(src, Some(&types));
+    let at = |line, col| tokens.iter().find(|t| (t.line, t.start_col) == (line, col)).unwrap().ty;
+    assert_eq!((at(2, 13), at(3, 11), at(5, 5)), (T::Type, T::Type, T::Variable));
+    assert_eq!(known, symbols(src));
+}
+
+#[test]
+fn using_namespace_shows_another() {
+    let src = "using namespace N;\nnamespace P::Q {\n  using namespace A::B;\n}\nvoid f() {\n  using namespace N;\n  h();\n}\n";
+    let using = |namespace: &str, target: &str, within| Using { namespace: namespace.into(), target: target.into(), within };
+    assert_eq!(usings(src), [using("", "N", None), using("P::Q", "A::B", None), using("", "N", Some((6, 8)))]);
+    assert_eq!(find(src, 1, "using", 0), (T::Keyword, m(&[])));
+    assert_eq!(find(src, 1, "N", 0), (T::Namespace, m(&[])));
+    // Names a namespace, declares none.
+    assert_eq!(places(src, "N"), vec![place("", Some("::"), false), place("", Some("::"), false)]);
+    assert_eq!(places(src, "B"), vec![place("P::Q", Some("::A"), false)]);
+    assert_eq!(places(src, "h"), vec![place("", None, false)]);
+}
+
+#[test]
+fn includes_as_the_builder_takes_them() {
+    let src = "#include 'a.as'\n#if X\n#include \"no.as\"\n#endif\nnamespace N {\n  #include \"b.as\"\n}\nclass C {\n  #include \"c.as\"\n}\nvoid f() {\n  #include \"d.as\"\n}\n#include \"e.as\"\n";
+    assert_eq!(includes(src).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["a.as", "b.as", "c.as", "d.as", "e.as"]);
+    let said: Vec<_> = include_places(src).iter().map(|d| (d.line, d.level)).collect();
+    use parser_rs::Level::{Error, Info};
+    assert_eq!(said, [(6, Info), (9, Info), (12, Error)]);
+}
+
+#[test]
+fn a_namespace_paths_parts_are_nested() {
+    let src = "namespace X {\nnamespace A::B { void f() { } }\n}\nvoid g() { X::A::B::f(); }\n";
+    assert_eq!(places(src, "A"), vec![place("X", None, true), place("", Some("X"), false)]);
+    assert_eq!(places(src, "B"), vec![place("X::A", None, true), place("", Some("X::A"), false)]);
+}

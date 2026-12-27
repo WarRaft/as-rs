@@ -53,7 +53,9 @@ is a case as-rs misses).
 - **Preprocessor directives** (`#include`, `#if` … of `CScriptBuilder`):
   `#` to line end read as a comment (parser-rs `hash_directives`); what
   they do is the builder's. Highlighted as directives (`macro`, the file a
-  string); `includes(src)` gives the files a script includes, and where.
+  string); `includes(src)` gives the files a script includes, and where (not
+  those in an `#if`), `include_places(src)` those in a function, a namespace or a
+  class; `usings(src)` each `using namespace` and where it acts.
 - **AngelScript's stricter places are errors:** a declaration alone as a
   body (`if (c) int x;`), a trailing `,` in arguments, `const` twice after
   a method's parameters, a statement after a case's `break;`.
